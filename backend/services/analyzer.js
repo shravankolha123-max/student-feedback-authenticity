@@ -39,10 +39,29 @@ const languageNames = {
   mr: 'Marathi'
 };
 
+export function cleanFeedbackText(text) {
+  if (!text) return '';
+  return String(text)
+    // Normalize newlines and tabs
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    // Remove invisible control characters except standard whitespace
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '')
+    // Replace multiple spaces/tabs with single space per line
+    .split('\n')
+    .map((line) => line.trim())
+    // Remove repeated empty lines
+    .filter((line, index, arr) => line.length > 0 || (index > 0 && arr[index - 1].length > 0))
+    .join('\n')
+    .trim();
+}
+
 export async function analyzeFeedbackWithGroq({ feedback, source, language = 'en' }) {
   if (!process.env.GROQ_API_KEY) {
     throw new Error('Missing GROQ_API_KEY');
   }
+
+  const preprocessed = cleanFeedbackText(feedback);
 
   const response = await fetch(GROQ_ENDPOINT, {
     method: 'POST',
@@ -51,41 +70,251 @@ export async function analyzeFeedbackWithGroq({ feedback, source, language = 'en
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
-      model: process.env.GROQ_MODEL || 'llama-3.1-8b-instant',
+      model: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
       temperature: 0.15,
       response_format: { type: 'json_object' },
       messages: [
         {
           role: 'system',
           content: [
-            'You are a technical student feedback review analyst.',
+            'You are a rigorous student feedback review analyst evaluating educational feedback.',
             `Write all user-facing values in ${languageNames[language] || 'English'}.`,
-            'Return only valid JSON with keys: score, bandLabel, starRating, technicalSummary, segments, keywordCounts, repeatedEvidence, deductionEvidence, recommendations.',
-            'score is 0-100 where higher means more genuine and useful feedback.',
-            'bandLabel must follow: 0-20 Fake/Low Quality, 21-40 Weak Review, 41-60 Average Review, 61-80 Satisfactory Review, 81-100 Genuine Review.',
-            'starRating must be 1 to 5 using the same bands.',
-            'segments must include 4-7 items with label, score, max, explanation.',
-            'keywordCounts must count meaningful exact words or phrases that influenced the score.',
-            'repeatedEvidence must explain which repeated words shaped confidence.',
-            'deductionEvidence must explain exact words, repetitions, missing details, or weak signals that prevented a 100% score.',
-            'recommendations must be 2-5 short next-step suggestions.'
+            'Return only valid JSON format with keys: score, bandLabel, starRating, technicalSummary, segments, keywordCounts, repeatedEvidence, deductionEvidence, recommendations.',
+            'CRITICAL PRINCIPLES:',
+            '1. Clearly distinguish Review Quality (depth, specificity, clarity, usefulness) from Authenticity (genuineness vs fabricated/bot).',
+            '2. Generic phrasing or repetition may lower review quality and usefulness, but alone does NOT prove a review is fake.',
+            '3. Never label feedback as definitely authentic or definitely fake without sufficient evidence. When evidence is insufficient (e.g. short, ambiguous, generic, or borderline text under 20-30 words without conclusive verification signals), bandLabel MUST be "Inconclusive".',
+            '4. score is an integer 0-100 reflecting overall review quality and actionable depth.',
+            '5. When evidence is insufficient or ambiguous, classify bandLabel as "Inconclusive" (2 or 3 stars based on score).',
+            '6. When evidence is sufficient, bandLabel must be: "Low Quality Review" (0-20, 1 star), "Weak Review" (21-40, 2 stars), "Average Review" (41-60, 3 stars), "Satisfactory Review" (61-80, 4 stars), "High Quality Authentic Review" (81-100, 5 stars). Only classify as "Likely Fake Review" if there is strong explicit proof of bot generation/deception.',
+            '7. Do NOT artificially inflate scores or target 95%.',
+            '8. segments must be an array of objects with label, score, max, explanation for: "Review Specificity" (max 25), "Actionable Usefulness" (max 25), "Authenticity & Consistency" (max 25), "Clarity & Structure" (max 25). The sum of segment scores must equal the total score.',
+            '9. keywordCounts must count exact keywords/phrases found in the text.',
+            '10. deductionEvidence must explain specific gaps that prevented a higher quality score.',
+            '11. recommendations must offer 2-4 concrete ways students/faculty can improve the review.'
           ].join(' ')
         },
         {
           role: 'user',
-          content: JSON.stringify({ feedback, source, language })
+          content: JSON.stringify({ feedback: preprocessed, source, language, format: 'json' })
         }
       ]
     })
   });
 
   if (!response.ok) {
-    throw new Error(`Groq returned ${response.status}`);
+    const errorBody = await response.text();
+    let parsedMsg = '';
+    try {
+      const errJson = JSON.parse(errorBody);
+      parsedMsg = errJson.error?.message || errorBody;
+    } catch {
+      parsedMsg = errorBody;
+    }
+    throw new Error(`Groq returned ${response.status}: ${parsedMsg}`);
   }
 
   const payload = await response.json();
   const content = payload.choices?.[0]?.message?.content;
-  return normalizeAnalysis(JSON.parse(content), feedback, language);
+  return normalizeAnalysis(JSON.parse(content), preprocessed, language);
+}
+
+/**
+ * Analyzes an individual feedback response using Groq with fallbacks.
+ * In batch mode, errors are captured per response rather than failing the whole batch.
+ */
+export async function analyzeIndividualResponse({ review, rowNumber, language = 'en', useGroq = true }) {
+  const cleaned = cleanFeedbackText(review);
+  if (!cleaned) {
+    return {
+      rowNumber,
+      review: '',
+      score: 0,
+      bandLabel: 'Inconclusive',
+      starRating: 1,
+      source: 'local-fallback',
+      segments: [],
+      error: 'Empty response'
+    };
+  }
+
+  if (useGroq && process.env.GROQ_API_KEY) {
+    try {
+      const groqResult = await analyzeFeedbackWithGroq({ feedback: cleaned, source: 'google-form', language });
+      return {
+        rowNumber,
+        review: cleaned,
+        ...groqResult,
+        source: 'groq'
+      };
+    } catch (err) {
+      console.warn(`[Row ${rowNumber}] Groq analysis failed (${err.message}). Falling back to local analyzer.`);
+      const localResult = localFeedbackAnalysis(cleaned, 'google-form', language);
+      return {
+        rowNumber,
+        review: cleaned,
+        ...localResult,
+        source: 'local-fallback',
+        fallbackReason: err.message
+      };
+    }
+  }
+
+  const localResult = localFeedbackAnalysis(cleaned, 'google-form', language);
+  return {
+    rowNumber,
+    review: cleaned,
+    ...localResult,
+    source: 'local-fallback'
+  };
+}
+
+/**
+ * Scores each valid response individually in controlled batches,
+ * and calculates the dataset's overall score as the arithmetic mean.
+ */
+export async function analyzeBatchResponses(reviews, { language = 'en', useGroq = true, concurrency = 3 } = {}) {
+  const validReviews = Array.isArray(reviews) ? reviews.filter((r) => Boolean(r && r.review && r.review.trim())) : [];
+  if (!validReviews.length) {
+    return {
+      individualResults: [],
+      totalEvaluated: 0,
+      overallScore: 0,
+      averageRating: 1,
+      bandLabel: 'Inconclusive',
+      segments: [],
+      keywordCounts: [],
+      recommendations: []
+    };
+  }
+
+  // Execute in controlled concurrent batches to prevent API rate-limit exhaustion
+  const results = [];
+  for (let i = 0; i < validReviews.length; i += concurrency) {
+    const chunk = validReviews.slice(i, i + concurrency);
+    const chunkPromises = chunk.map((item) =>
+      analyzeIndividualResponse({
+        review: item.review,
+        rowNumber: item.rowNumber,
+        language,
+        useGroq
+      })
+    );
+    const chunkResults = await Promise.all(chunkPromises);
+    results.push(...chunkResults);
+  }
+
+  // Calculate dataset's overall score as exact arithmetic mean of individual scores
+  const totalScoreSum = results.reduce((sum, r) => sum + (Number(r.score) || 0), 0);
+  const totalStarsSum = results.reduce((sum, r) => sum + (Number(r.starRating) || 1), 0);
+  const overallScore = Math.round(totalScoreSum / results.length);
+  const avgStars = clampInteger(Math.round(totalStarsSum / results.length), 1, 5, 3);
+
+  // Compute average of each segment across all individual responses
+  const segmentTotals = {
+    specificity: 0,
+    usefulness: 0,
+    clarity: 0,
+    authenticity: 0
+  };
+
+  results.forEach((r) => {
+    if (Array.isArray(r.segments) && r.segments.length >= 4) {
+      segmentTotals.specificity += Number(r.segments[0].score) || 0;
+      segmentTotals.usefulness += Number(r.segments[1].score) || 0;
+      segmentTotals.clarity += Number(r.segments[2].score) || 0;
+      segmentTotals.authenticity += Number(r.segments[3].score) || 0;
+    }
+  });
+
+  let avgSpecificity = Math.round(segmentTotals.specificity / results.length);
+  let avgUsefulness = Math.round(segmentTotals.usefulness / results.length);
+  let avgClarity = Math.round(segmentTotals.clarity / results.length);
+  // Ensure the 4 segment components exactly sum to overallScore
+  let avgAuthenticity = overallScore - (avgSpecificity + avgUsefulness + avgClarity);
+  if (avgAuthenticity < 0) {
+    avgSpecificity = Math.max(0, avgSpecificity + avgAuthenticity);
+    avgAuthenticity = 0;
+  } else if (avgAuthenticity > 25) {
+    const overflow = avgAuthenticity - 25;
+    avgAuthenticity = 25;
+    avgUsefulness = Math.min(25, avgUsefulness + overflow);
+  }
+
+  const averageSegments = [
+    {
+      label: localText(language, 'specificityLabel'),
+      score: clampInteger(avgSpecificity, 0, 25, 0),
+      max: 25,
+      explanation: `Dataset average specificity across ${results.length} student submissions.`
+    },
+    {
+      label: localText(language, 'usefulnessLabel'),
+      score: clampInteger(avgUsefulness, 0, 25, 0),
+      max: 25,
+      explanation: `Dataset average actionable usefulness across ${results.length} student submissions.`
+    },
+    {
+      label: localText(language, 'clarityLabel'),
+      score: clampInteger(avgClarity, 0, 25, 0),
+      max: 25,
+      explanation: `Dataset average clarity and structure across ${results.length} student submissions.`
+    },
+    {
+      label: localText(language, 'authenticityLabel'),
+      score: clampInteger(avgAuthenticity, 0, 25, 0),
+      max: 25,
+      explanation: `Dataset average authenticity & consistency across ${results.length} student submissions.`
+    }
+  ];
+
+  // Consolidate top keywords across the entire dataset
+  const keywordMap = new Map();
+  results.forEach((r) => {
+    (r.keywordCounts || []).forEach((k) => {
+      const prev = keywordMap.get(k.term) || { count: 0, sentiment: k.sentiment };
+      keywordMap.set(k.term, { count: prev.count + k.count, sentiment: k.sentiment });
+    });
+  });
+
+  const consolidatedKeywords = [...keywordMap.entries()]
+    .map(([term, data]) => ({ term, count: data.count, sentiment: data.sentiment }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 18);
+
+  const overallBand = determineClassification(overallScore, results.length >= 5, false);
+
+  // Calculate accurate engine breakdown across all individual responses
+  const groqCount = results.filter((r) => r.source === 'groq').length;
+  const localCount = results.filter((r) => r.source === 'local-fallback').length;
+  const engineSummary = {
+    groqCount,
+    localCount,
+    total: results.length,
+    dominant: groqCount === results.length ? 'groq' : localCount === results.length ? 'local-fallback' : 'mixed'
+  };
+
+  return {
+    individualResults: results,
+    totalEvaluated: results.length,
+    overallScore,
+    starRating: avgStars,
+    bandLabel: localizeBand(overallBand, language),
+    source: 'batch-evaluated',
+    engineSummary,
+    technicalSummary: `Dataset evaluated: ${results.length} individual student responses analyzed independently. Arithmetic mean quality score is ${overallScore}% (${localizeBand(overallBand, language)}).`,
+    segments: averageSegments,
+    keywordCounts: consolidatedKeywords,
+    repeatedEvidence: consolidatedKeywords.filter((k) => k.count > 1).slice(0, 8).map((k) => localText(language, 'repeatedSentence', k)),
+    deductionEvidence: [
+      `Overall dataset score (${overallScore}%) calculated as the arithmetic mean of ${results.length} individual student responses.`,
+      `Scores reflect individual specificity, depth, and constructive feedback across responses.`
+    ],
+    recommendations: [
+      'Review individual low-scoring responses for specific areas needing clarification.',
+      'Encourage students to provide detailed examples alongside rating feedback.'
+    ]
+  };
 }
 
 export function preprocessFeedbackRows(rows) {
@@ -100,19 +329,23 @@ export function preprocessFeedbackRows(rows) {
       const text = String(value || '').trim();
       if (!text) return;
 
-      if (PERSONAL_FIELD.test(key)) {
+      // Check if this column is explicitly a personal identifier (name, email, roll, phone, etc.)
+      const isPersonal = PERSONAL_FIELD.test(key) && !/(feedback|review|comment|suggestion|experience|opinion|remark|what|how|rate|why|learn)/i.test(key);
+
+      if (isPersonal) {
         ignoredFields.add(key);
         return;
       }
 
-      const enoughWords = text.split(/\s+/).filter(Boolean).length >= 4;
-      const reviewLikeField = REVIEW_FIELD.test(key);
-      const sentenceLike = /[.!?]|because|teacher|class|lecture|subject|understand|explain|improve/i.test(text);
-
-      if ((reviewLikeField && enoughWords) || (enoughWords && sentenceLike && text.length > 20)) {
-        usedFields.add(key);
-        parts.push(text);
+      // Discard pure numeric IDs, timestamps, or URLs
+      if (/^\d{1,6}$/.test(text) || /^\d{4}-\d{2}-\d{2}/.test(text) || /^https?:\/\//i.test(text)) {
+        ignoredFields.add(key);
+        return;
       }
+
+      // Include all legitimate feedback text (including short comments like "Good", "Needs improvement", etc.)
+      usedFields.add(key);
+      parts.push(text);
     });
 
     if (parts.length) {
@@ -136,95 +369,177 @@ export function preprocessFeedbackRows(rows) {
 export function localFeedbackAnalysis(feedback, source = 'manual', language = 'en') {
   const sentences = splitSentences(feedback);
   const words = tokenize(feedback);
+  const wordCount = words.length;
+  const sentenceCount = sentences.length;
   const counts = countKeywords(words, feedback);
   const terms = termsForLanguage(language);
   const positiveHits = sumCounts(counts, terms.positive);
   const negativeHits = sumCounts(counts, terms.negative);
   const genericHits = sumCounts(counts, terms.generic);
-  const uniqueRatio = words.length ? new Set(words).size / words.length : 0;
-  const sentenceScore = Math.min(20, sentences.length * 3);
-  const detailScore = Math.min(25, countDetailSignals(feedback) * 3 + Math.round(words.length / 35));
-  const languageScore = Math.min(25, positiveHits * 3 + Math.round(uniqueRatio * 12));
-  const repetitionPenalty = Math.min(20, Math.max(0, genericHits - 4) * 3);
-  const negativePenalty = Math.min(20, negativeHits * 4);
-  const sourceBonus = source === 'google-form' ? 4 : 0;
-  const rawScore = 35 + sentenceScore + detailScore + languageScore + sourceBonus - repetitionPenalty - negativePenalty;
-  const score = clampInteger(rawScore, 0, 100, 50);
-  const band = bandForScore(score);
+  const uniqueRatio = wordCount ? new Set(words).size / wordCount : 0;
+  const detailSignals = countDetailSignals(feedback);
+
+  // 1. Specificity (0 to 25): concrete topics, lectures, concepts, examples
+  const specificityScore = clampInteger(
+    Math.round(detailSignals * 4 + Math.min(10, wordCount / 10)),
+    0,
+    25,
+    0
+  );
+
+  // 2. Actionable Usefulness (0 to 25): balance, recommendations, constructive feedback
+  const hasConstructive = /(improve|better|suggest|add|more|slow|fast|doubt|need|revision|assignment|practice|सुधार|सुधारणा|अधिक|मदत)/i.test(feedback);
+  const usefulnessScore = clampInteger(
+    Math.round((hasConstructive ? 10 : 4) + Math.min(10, sentenceCount * 3) + Math.min(5, positiveHits + negativeHits)),
+    0,
+    25,
+    5
+  );
+
+  // 3. Clarity & Structure (0 to 25): sentence flow, length, vocabulary variety
+  const clarityScore = clampInteger(
+    Math.round(Math.min(12, sentenceCount * 3) + Math.round(uniqueRatio * 13)),
+    0,
+    25,
+    5
+  );
+
+  // 4. Authenticity Confidence & Consistency (0 to 25):
+  // NOTE: Repetition and generic wording lower quality, but alone do NOT establish that a review is fake.
+  // Sufficient evidence requires adequate length and substantive content.
+  const hasSufficientEvidence = wordCount >= 20 && detailSignals >= 1;
+  const isExtremelyRepetitive = wordCount > 8 && genericHits / (wordCount || 1) > 0.6;
+
+  let authenticityScore = 12; // Neutral baseline when inconclusive
+  if (!hasSufficientEvidence) {
+    // Insufficient evidence to judge authenticity with high confidence
+    authenticityScore = wordCount < 6 ? 8 : 12;
+  } else {
+    // With evidence: evaluate natural tone vs unnatural distortion
+    const naturalBonus = Math.min(8, detailSignals * 2);
+    const repetitionDeduction = isExtremelyRepetitive ? 6 : Math.min(3, Math.max(0, genericHits - 3));
+    authenticityScore = clampInteger(14 + naturalBonus - repetitionDeduction, 5, 25, 14);
+  }
+
+  // Total quality score (0 to 100) exactly equals the sum of the 4 segments
+  const totalScore = clampInteger(
+    specificityScore + usefulnessScore + clarityScore + authenticityScore,
+    0,
+    100,
+    40
+  );
+
+  // Classification & Star Rating:
+  // When evidence is insufficient, explicitly classify as Inconclusive rather than authentic or fake
+  const band = determineClassification(totalScore, hasSufficientEvidence, isExtremelyRepetitive);
+
   const keywordCounts = Object.entries(counts)
     .filter(([, count]) => count > 0)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 18)
     .map(([term, count]) => ({ term, count, sentiment: termSentiment(term) }));
 
+  const segments = [
+    {
+      label: localText(language, 'specificityLabel'),
+      score: specificityScore,
+      max: 25,
+      explanation: localText(language, 'specificityExp', { signals: detailSignals })
+    },
+    {
+      label: localText(language, 'usefulnessLabel'),
+      score: usefulnessScore,
+      max: 25,
+      explanation: localText(language, 'usefulnessExp', { sentences: sentenceCount })
+    },
+    {
+      label: localText(language, 'clarityLabel'),
+      score: clarityScore,
+      max: 25,
+      explanation: localText(language, 'clarityExp', { ratio: Math.round(uniqueRatio * 100) })
+    },
+    {
+      label: localText(language, 'authenticityLabel'),
+      score: authenticityScore,
+      max: 25,
+      explanation: hasSufficientEvidence
+        ? localText(language, 'authenticitySufficientExp')
+        : localText(language, 'authenticityInsufficientExp')
+    }
+  ];
+
   return normalizeAnalysis({
-    score,
+    score: totalScore,
     bandLabel: localizeBand(band, language),
     starRating: band.stars,
-    technicalSummary: buildTechnicalSummary(score, words.length, sentences.length, uniqueRatio, source, language),
-    segments: [
-      {
-        label: localText(language, 'segmentation'),
-        score: sentenceScore,
-        max: 20,
-        explanation: localText(language, 'segmentationNote', { sentences: sentences.length })
-      },
-      {
-        label: localText(language, 'specificity'),
-        score: detailScore,
-        max: 25,
-        explanation: localText(language, 'specificityNote')
-      },
-      {
-        label: localText(language, 'authenticity'),
-        score: languageScore,
-        max: 25,
-        explanation: localText(language, 'authenticityNote')
-      },
-      {
-        label: localText(language, 'repetition'),
-        score: Math.max(0, 15 - repetitionPenalty),
-        max: 15,
-        explanation: localText(language, 'repetitionNote')
-      },
-      {
-        label: localText(language, 'negative'),
-        score: Math.max(0, 15 - negativePenalty),
-        max: 15,
-        explanation: localText(language, 'negativeNote')
-      }
-    ],
+    technicalSummary: buildTechnicalSummary(totalScore, wordCount, sentenceCount, uniqueRatio, source, language, band, hasSufficientEvidence),
+    segments,
     keywordCounts,
     repeatedEvidence: keywordCounts
       .filter((item) => item.count > 1)
       .slice(0, 8)
       .map((item) => localText(language, 'repeatedSentence', item)),
     deductionEvidence: buildDeductionEvidence({
-      score,
+      score: totalScore,
       keywordCounts,
-      sentenceScore,
-      detailScore,
-      repetitionPenalty,
-      negativePenalty,
-      wordCount: words.length,
+      specificityScore,
+      usefulnessScore,
+      clarityScore,
+      authenticityScore,
+      hasSufficientEvidence,
+      isExtremelyRepetitive,
+      wordCount,
       language
     }),
-    recommendations: buildRecommendations(score, words.length, source, language)
+    recommendations: buildRecommendations(totalScore, wordCount, source, language, hasSufficientEvidence)
   }, feedback, language);
 }
 
 function normalizeAnalysis(analysis, feedback, language = 'en') {
-  const score = clampInteger(analysis.score, 0, 100, 50);
-  const band = bandForScore(score);
+  const words = tokenize(feedback);
+  const detailSignals = countDetailSignals(feedback);
+  const hasSufficientEvidence = words.length >= 20 && detailSignals >= 1;
+
+  let score = clampInteger(analysis.score, 0, 100, 45);
+
+  // Normalize segments and ensure they sum reliably
+  let segments = [];
+  if (Array.isArray(analysis.segments) && analysis.segments.length >= 4) {
+    segments = analysis.segments.slice(0, 4).map(normalizeSegment);
+  } else {
+    segments = localFeedbackAnalysis(feedback, 'manual', language).segments;
+  }
+
+  // Ensure segment scores exactly sum to total score
+  const currentSegSum = segments.reduce((sum, s) => sum + (s.score || 0), 0);
+  if (currentSegSum !== score && segments.length >= 4) {
+    const diff = score - currentSegSum;
+    // Adjust last segment (authenticity/consistency) within its bounds [0, max]
+    const targetScore = clampInteger(segments[3].score + diff, 0, segments[3].max, segments[3].score);
+    segments[3].score = targetScore;
+    const remainingDiff = score - segments.reduce((sum, s) => sum + (s.score || 0), 0);
+    if (remainingDiff !== 0) {
+      segments[1].score = clampInteger(segments[1].score + remainingDiff, 0, segments[1].max, segments[1].score);
+    }
+  }
+
+  // Calculate band considering evidence sufficiency
+  const rawBandLabel = String(analysis.bandLabel || '');
+  let band;
+  if (!hasSufficientEvidence && words.length < 20) {
+    band = { label: 'Inconclusive', stars: score <= 40 ? 2 : 3 };
+  } else if (/inconclusive/i.test(rawBandLabel)) {
+    band = { label: 'Inconclusive', stars: clampInteger(analysis.starRating, 1, 5, 3) };
+  } else {
+    band = determineClassification(score, hasSufficientEvidence, false);
+  }
 
   return {
     score,
-    bandLabel: analysis.bandLabel || localizeBand(band, language),
+    bandLabel: localizeBand(band, language),
     starRating: clampInteger(analysis.starRating, 1, 5, band.stars),
-    technicalSummary: String(analysis.technicalSummary || buildTechnicalSummary(score, tokenize(feedback).length, splitSentences(feedback).length, 0, 'manual', language)),
-    segments: Array.isArray(analysis.segments) && analysis.segments.length
-      ? analysis.segments.slice(0, 7).map(normalizeSegment)
-      : localFeedbackAnalysis(feedback, 'manual', language).segments,
+    technicalSummary: String(analysis.technicalSummary || buildTechnicalSummary(score, words.length, splitSentences(feedback).length, 0, 'manual', language, band, hasSufficientEvidence)),
+    segments,
     keywordCounts: Array.isArray(analysis.keywordCounts) && analysis.keywordCounts.length
       ? analysis.keywordCounts.slice(0, 20).map(normalizeKeyword)
       : [],
@@ -233,10 +548,10 @@ function normalizeAnalysis(analysis, feedback, language = 'en') {
       : [localText(language, 'noRepeated')],
     deductionEvidence: Array.isArray(analysis.deductionEvidence) && analysis.deductionEvidence.length
       ? analysis.deductionEvidence.slice(0, 8).map(String)
-      : buildDeductionEvidence({ score, keywordCounts: [], wordCount: tokenize(feedback).length, language }),
+      : buildDeductionEvidence({ score, keywordCounts: [], wordCount: words.length, language }),
     recommendations: Array.isArray(analysis.recommendations) && analysis.recommendations.length
       ? analysis.recommendations.slice(0, 5).map(String)
-      : buildRecommendations(score, tokenize(feedback).length, 'manual', language)
+      : buildRecommendations(score, words.length, 'manual', language, hasSufficientEvidence)
   };
 }
 
@@ -316,60 +631,79 @@ function termSentiment(term) {
   return 'academic';
 }
 
+function determineClassification(score, hasSufficientEvidence, isExtremelyRepetitive) {
+  // If evidence is insufficient, do not claim authentic or fake with high confidence
+  if (!hasSufficientEvidence) {
+    return {
+      label: 'Inconclusive',
+      stars: score <= 30 ? 2 : 3,
+      isAuthentic: null,
+      confidence: 'low'
+    };
+  }
+
+  if (isExtremelyRepetitive && score <= 20) {
+    return { label: 'Low Quality Review', stars: 1, isAuthentic: null, confidence: 'moderate' };
+  }
+
+  if (score <= 25) return { label: 'Low Quality Review', stars: 1, isAuthentic: 'unlikely', confidence: 'moderate' };
+  if (score <= 45) return { label: 'Weak Review', stars: 2, isAuthentic: 'inconclusive', confidence: 'moderate' };
+  if (score <= 65) return { label: 'Average Review', stars: 3, isAuthentic: 'likely', confidence: 'moderate' };
+  if (score <= 80) return { label: 'Satisfactory Review', stars: 4, isAuthentic: 'likely', confidence: 'high' };
+  return { label: 'High Quality Authentic Review', stars: 5, isAuthentic: 'confirmed', confidence: 'high' };
+}
+
 function bandForScore(score) {
-  if (score <= 20) return { label: 'Fake / Low Quality Review', stars: 1 };
-  if (score <= 40) return { label: 'Weak Review', stars: 2 };
-  if (score <= 60) return { label: 'Average Review', stars: 3 };
-  if (score <= 80) return { label: 'Satisfactory Review', stars: 4 };
-  return { label: 'Genuine Review', stars: 5 };
+  return determineClassification(score, true, false);
 }
 
-function buildTechnicalSummary(score, wordCount, sentenceCount, uniqueRatio, source, language = 'en') {
-  const band = bandForScore(score);
+function buildTechnicalSummary(score, wordCount, sentenceCount, uniqueRatio, source, language = 'en', band = null, hasSufficientEvidence = true) {
+  const finalBand = band || bandForScore(score);
+  const localizedLabel = localizeBand(finalBand, language);
+
   if (language === 'hi') {
-    const sourceNote = source === 'google-form'
-      ? 'Google Form डेटा को पहले preprocess किया गया, इसलिए personal details analysis से हटाई गईं।'
-      : 'दिए गए text को सीधे analyze किया गया।';
-    return `${localizeBand(band, language)} और ${band.stars} star. Analyzer ने ${sentenceCount} sentence block(s), ${wordCount} word(s), vocabulary diversity (${Math.round(uniqueRatio * 100)}%), repeated evidence terms और configured score band को check किया। ${sourceNote}`;
+    const evidenceNote = hasSufficientEvidence
+      ? 'समीक्षा में पर्याप्त विवरण उपलब्ध हैं।'
+      : 'शब्द संख्या या विशिष्ट विवरण सीमित होने के कारण प्रामाणिकता का निश्चित निष्कर्ष नहीं निकाला जा सका (Inconclusive)।';
+    return `${localizedLabel} (${finalBand.stars} स्टार, गुणवत्ता स्कोर: ${score}%). विश्लेषक ने ${sentenceCount} वाक्य खंड, ${wordCount} शब्द, विशिष्ट विवरण, शब्दावली विविधता (${Math.round(uniqueRatio * 100)}%) और उपयोगिता की जांच की। ${evidenceNote}`;
   }
+
   if (language === 'mr') {
-    const sourceNote = source === 'google-form'
-      ? 'Google Form data आधी preprocess केला, त्यामुळे personal details analysis मधून काढल्या.'
-      : 'दिलेला text थेट analyze केला.'
-    return `${localizeBand(band, language)} आणि ${band.stars} star. Analyzer ने ${sentenceCount} sentence block(s), ${wordCount} word(s), vocabulary diversity (${Math.round(uniqueRatio * 100)}%), repeated evidence terms आणि configured score band तपासला. ${sourceNote}`;
+    const evidenceNote = hasSufficientEvidence
+      ? 'अभिप्रायामध्ये पुरेसा तपशील उपलब्ध आहे.'
+      : 'शब्द संख्या किंवा विशिष्ट तपशील मर्यादित असल्यामुळे सत्यतेचा ठोस निष्कर्ष काढता आला नाही (Inconclusive).';
+    return `${localizedLabel} (${finalBand.stars} स्टार, गुणवत्ता गुण: ${score}%). विश्लेषकाने ${sentenceCount} वाक्य खंड, ${wordCount} शब्द, विशिष्ट तपशील, शब्दसंग्रह विविधता (${Math.round(uniqueRatio * 100)}%) आणि उपयुक्तता तपासली. ${evidenceNote}`;
   }
-  const sourceNote = source === 'google-form'
-    ? 'The Google Form data was preprocessed so personal details were removed before analysis.'
-    : 'The submitted text was analyzed directly.';
-  return `${band.label} with ${band.stars} star(s). The analyzer segmented ${sentenceCount} sentence block(s), reviewed ${wordCount} word(s), checked vocabulary diversity (${Math.round(uniqueRatio * 100)}%), counted repeated evidence terms, and mapped the result to the configured score band. ${sourceNote}`;
+
+  const evidenceNote = hasSufficientEvidence
+    ? 'Sufficient substantive details were provided to evaluate review quality and authenticity.'
+    : 'Evidence is insufficient to confirm authenticity or deception with high confidence; classification is Inconclusive.';
+  return `${finalBand.label} (${finalBand.stars} star(s), quality score: ${score}%). The analyzer evaluated review quality (specificity, actionable usefulness, clarity) separately from authenticity across ${sentenceCount} sentence block(s), ${wordCount} word(s), and vocabulary diversity (${Math.round(uniqueRatio * 100)}%). ${evidenceNote}`;
 }
 
-function buildRecommendations(score, wordCount, source, language = 'en') {
+function buildRecommendations(score, wordCount, source, language = 'en', hasSufficientEvidence = true) {
   if (language === 'hi') {
     const tips = [];
-    if (wordCount < 40) tips.push('Feedback थोड़ा लंबा collect करें ताकि stronger evidence मिल सके।');
-    if (score < 61) tips.push('Students से specific lecture topics, examples और improvement points लिखवाएँ।');
-    if (score >= 81) tips.push('यह feedback genuine review summary में include किया जा सकता है।');
-    if (source === 'google-form') tips.push('Preprocessing table देखकर confirm करें कि सिर्फ feedback columns चुने गए हैं।');
-    tips.push('Keyword count table से explain करें कि score किन words की वजह से बना।');
-    return tips.slice(0, 5);
+    if (!hasSufficientEvidence || wordCount < 30) tips.push('फीडबैक में विशिष्ट व्याख्यान विषय और ठोस उदाहरण जोड़ें ताकि पर्याप्त प्रमाण मिल सके।');
+    if (score < 60) tips.push('समीक्षा को अधिक उपयोगी बनाने के लिए स्पष्ट सुधार बिंदु (actionable suggestions) बताएं।');
+    if (score >= 75) tips.push('यह समीक्षा पर्याप्त विवरण और उपयोगी मार्गदर्शन प्रदान करती है।');
+    tips.push('पुनरावृत्ति से बचें और वास्तविक सीखने के अनुभव पर ध्यान केंद्रित करें।');
+    return tips.slice(0, 4);
   }
   if (language === 'mr') {
     const tips = [];
-    if (wordCount < 40) tips.push('Feedback थोडा मोठा collect करा, म्हणजे stronger evidence मिळेल.');
-    if (score < 61) tips.push('Students कडून specific lecture topics, examples आणि improvement points लिहून घ्या.');
-    if (score >= 81) tips.push('हा feedback genuine review summary मध्ये include करता येईल.');
-    if (source === 'google-form') tips.push('Preprocessing table पाहून फक्त feedback columns निवडले आहेत का ते confirm करा.');
-    tips.push('Keyword count table वापरून score कोणत्या words मुळे आला ते explain करा.');
-    return tips.slice(0, 5);
+    if (!hasSufficientEvidence || wordCount < 30) tips.push('अभिप्रायामध्ये विशिष्ट व्याख्यान विषय आणि ठोस उदाहरणे जोडा जेणेकरून पुरेसा पुरावा मिळेल.');
+    if (score < 60) tips.push('पुनरावलोकन अधिक उपयुक्त करण्यासाठी स्पष्ट सुधारणा मुद्दे (actionable suggestions) सांगा.');
+    if (score >= 75) tips.push('हा अभिप्राय पुरेसा तपशील आणि उपयुक्त मार्गदर्शन प्रदान करतो.');
+    tips.push('पुनरावृत्ती टाळा आणि प्रत्यक्ष शिकण्याच्या अनुभवावर लक्ष केंद्रित करा.');
+    return tips.slice(0, 4);
   }
   const tips = [];
-  if (wordCount < 40) tips.push('Collect longer feedback so the analysis can identify stronger evidence.');
-  if (score < 61) tips.push('Ask students to mention specific lecture topics, examples, and improvement points.');
-  if (score >= 81) tips.push('This feedback contains strong useful signals and can be included in the genuine review summary.');
-  if (source === 'google-form') tips.push('Review the preprocessing table to confirm only feedback columns were selected.');
-  tips.push('Use the keyword count table to explain exactly which words influenced the score.');
-  return tips.slice(0, 5);
+  if (!hasSufficientEvidence || wordCount < 30) tips.push('Include specific lecture topics and concrete examples so sufficient evidence is available.');
+  if (score < 60) tips.push('Add balanced constructive suggestions to make the feedback more actionable.');
+  if (score >= 75) tips.push('This review contains clear substantive observations suitable for authentic feedback compilation.');
+  tips.push('Avoid repetitive filler phrases and describe specific learning outcomes.');
+  return tips.slice(0, 4);
 }
 
 function termsForLanguage(language) {
@@ -390,109 +724,121 @@ function termsForLanguage(language) {
 function localizeBand(band, language) {
   const labels = {
     hi: {
-      'Fake / Low Quality Review': 'नकली / कम गुणवत्ता वाला Review',
-      'Weak Review': 'Weak Review',
-      'Average Review': 'Average Review',
-      'Satisfactory Review': 'Satisfactory Review',
-      'Genuine Review': 'Genuine Review'
+      'Inconclusive': 'अनिर्णायक (Inconclusive)',
+      'Low Quality Review': 'निम्न गुणवत्ता समीक्षा',
+      'Weak Review': 'कमजोर समीक्षा',
+      'Average Review': 'औसत समीक्षा',
+      'Satisfactory Review': 'संतोषजनक समीक्षा',
+      'High Quality Authentic Review': 'उच्च गुणवत्ता प्रामाणिक समीक्षा',
+      'Genuine Review': 'प्रामाणिक समीक्षा',
+      'Fake / Low Quality Review': 'निम्न गुणवत्ता समीक्षा'
     },
     mr: {
-      'Fake / Low Quality Review': 'बनावट / कमी गुणवत्तेचा Review',
-      'Weak Review': 'Weak Review',
-      'Average Review': 'Average Review',
-      'Satisfactory Review': 'Satisfactory Review',
-      'Genuine Review': 'Genuine Review'
+      'Inconclusive': 'अनिर्णायक (Inconclusive)',
+      'Low Quality Review': 'कमी दर्जाचा अभिप्राय',
+      'Weak Review': 'कमकुवत अभिप्राय',
+      'Average Review': 'मध्यम अभिप्राय',
+      'Satisfactory Review': 'समाधानकारक अभिप्राय',
+      'High Quality Authentic Review': 'उत्कृष्ट दर्जाचा अस्सल अभिप्राय',
+      'Genuine Review': 'अस्सल अभिप्राय',
+      'Fake / Low Quality Review': 'कमी दर्जाचा अभिप्राय'
     }
   };
   return labels[language]?.[band.label] || band.label;
 }
 
-function buildDeductionEvidence({ score, keywordCounts = [], sentenceScore = 0, detailScore = 0, repetitionPenalty = 0, negativePenalty = 0, wordCount = 0, language = 'en' }) {
-  if (score >= 100) return [localText(language, 'perfectScore')];
+function buildDeductionEvidence({
+  score,
+  keywordCounts = [],
+  specificityScore = 0,
+  usefulnessScore = 0,
+  clarityScore = 0,
+  authenticityScore = 0,
+  hasSufficientEvidence = true,
+  isExtremelyRepetitive = false,
+  wordCount = 0,
+  language = 'en'
+}) {
   const items = [];
-  const generic = keywordCounts.filter((item) => item.sentiment === 'generic' && item.count > 0).slice(0, 4);
-  const negative = keywordCounts.filter((item) => item.sentiment === 'negative' && item.count > 0).slice(0, 4);
-  if (generic.length) items.push(localText(language, 'genericDeduction', { terms: generic.map((item) => `${item.term} (${item.count})`).join(', ') }));
-  if (negative.length) items.push(localText(language, 'negativeDeduction', { terms: negative.map((item) => `${item.term} (${item.count})`).join(', ') }));
-  if (wordCount < 40) items.push(localText(language, 'shortDeduction'));
-  if (sentenceScore < 12) items.push(localText(language, 'segmentDeduction'));
-  if (detailScore < 15) items.push(localText(language, 'detailDeduction'));
-  if (repetitionPenalty > 0) items.push(localText(language, 'repetitionDeduction'));
-  if (negativePenalty > 0) items.push(localText(language, 'negativePenaltyDeduction'));
-  if (!items.length) items.push(localText(language, 'balancedDeduction'));
-  return items.slice(0, 8);
+  if (!hasSufficientEvidence) {
+    items.push(localText(language, 'insufficientEvidenceDeduction'));
+  }
+  if (specificityScore < 15) {
+    items.push(localText(language, 'detailDeduction'));
+  }
+  if (usefulnessScore < 15) {
+    items.push(localText(language, 'usefulnessDeduction'));
+  }
+  if (isExtremelyRepetitive) {
+    items.push(localText(language, 'repetitionQualityDeduction'));
+  }
+  if (wordCount < 25) {
+    items.push(localText(language, 'shortDeduction'));
+  }
+  if (!items.length) {
+    items.push(localText(language, 'balancedDeduction'));
+  }
+  return items.slice(0, 6);
 }
 
 function localText(language, key, values = {}) {
   const text = {
     en: {
-      segmentation: 'Text Segmentation',
-      segmentationNote: `${values.sentences} sentence segment(s) were detected, which helps separate individual feedback points.`,
-      specificity: 'Specificity Signals',
-      specificityNote: 'Concrete details such as teaching, lecture, subject, explanation, examples, or improvement terms increase usefulness.',
-      authenticity: 'Language Authenticity',
-      authenticityNote: 'Natural positive/negative academic words and vocabulary variety are used to estimate genuine feedback quality.',
-      repetition: 'Repetition Control',
-      repetitionNote: 'Repeated generic terms reduce confidence because they can make feedback look shallow or copied.',
-      negative: 'Negative/Fake Indicators',
-      negativeNote: 'Strong fake, vague, or low-quality indicators lower the final band.',
-      repeatedSentence: `${values.term} appeared ${values.count} time(s), contributing as a ${values.sentiment} signal.`,
-      noRepeated: 'No strong repeated evidence terms were detected.',
-      perfectScore: 'No deduction evidence found because the score reached 100%.',
-      genericDeduction: `Generic wording reduced confidence: ${values.terms}.`,
-      negativeDeduction: `Negative or low-quality wording reduced score: ${values.terms}.`,
-      shortDeduction: 'The feedback is short, so there is not enough depth for a perfect score.',
-      segmentDeduction: 'Few sentence segments were found, so the review does not cover many separate points.',
-      detailDeduction: 'Specific academic details such as topic, example, concept, lecture, or improvement are limited.',
-      repetitionDeduction: 'Repeated generic words created a repetition penalty.',
-      negativePenaltyDeduction: 'Negative or fake-related indicators created a score penalty.',
-      balancedDeduction: 'The review is useful, but it does not include enough unique, specific evidence for a perfect 100%.'
+      specificityLabel: 'Review Specificity',
+      specificityExp: `${values.signals || 0} concrete course or lecture signal(s) found. Specific details improve quality.`,
+      usefulnessLabel: 'Actionable Usefulness',
+      usefulnessExp: 'Evaluates constructive feedback, suggestions, and practical feedback value.',
+      clarityLabel: 'Clarity & Structure',
+      clarityExp: `Vocabulary diversity is ${values.ratio || 0}%, assessing clear expression and sentence flow.`,
+      authenticityLabel: 'Authenticity & Consistency',
+      authenticitySufficientExp: 'Sufficient context is available to confirm natural student tone and consistent expression.',
+      authenticityInsufficientExp: 'Insufficient evidence to establish high confidence in authenticity or deception; marked Inconclusive.',
+      repeatedSentence: `"${values.term}" appeared ${values.count} time(s) (${values.sentiment} signal). Repeated generic wording lowers quality without proving deception.`,
+      noRepeated: 'No strong repeated terms were detected.',
+      insufficientEvidenceDeduction: 'Evidence is insufficient: short or general statements cannot confirm authenticity with high certainty.',
+      detailDeduction: 'Low specificity: lacks concrete references to topics, lectures, concepts, or assignments.',
+      usefulnessDeduction: 'Limited usefulness: lacks actionable suggestions or balanced observations.',
+      repetitionQualityDeduction: 'Excessive repetitive wording lowers review quality and readability (does not prove review is fake).',
+      shortDeduction: 'Brief submission: insufficient depth for a high-quality review rating.',
+      balancedDeduction: 'Balanced quality: feedback provides useful observations with room for additional concrete detail.'
     },
     hi: {
-      segmentation: 'Text Segmentation',
-      segmentationNote: `${values.sentences} sentence segment(s) मिले, जिससे अलग-अलग feedback points separate हुए।`,
-      specificity: 'Specificity Signals',
-      specificityNote: 'Teaching, lecture, subject, examples या improvement जैसे concrete details score बढ़ाते हैं।',
-      authenticity: 'Language Authenticity',
-      authenticityNote: 'Natural academic words और vocabulary variety genuine quality estimate करने में मदद करते हैं।',
-      repetition: 'Repetition Control',
-      repetitionNote: 'Repeated generic words confidence कम करते हैं क्योंकि feedback shallow/copy जैसा लग सकता है।',
-      negative: 'Negative/Fake Indicators',
-      negativeNote: 'Fake, vague या low-quality indicators final band को कम करते हैं।',
-      repeatedSentence: `${values.term} ${values.count} time(s) आया, यह ${values.sentiment} signal की तरह count हुआ।`,
-      noRepeated: 'Strong repeated evidence terms नहीं मिले।',
-      perfectScore: 'Score 100% है, इसलिए कोई deduction evidence नहीं मिला।',
-      genericDeduction: `Generic wording ने confidence कम किया: ${values.terms}.`,
-      negativeDeduction: `Negative/low-quality wording ने score कम किया: ${values.terms}.`,
-      shortDeduction: 'Feedback छोटा है, इसलिए perfect score के लिए depth कम है।',
-      segmentDeduction: 'Sentence segments कम हैं, इसलिए review कई अलग points cover नहीं करता।',
-      detailDeduction: 'Topic, example, concept, lecture या improvement जैसे specific academic details limited हैं।',
-      repetitionDeduction: 'Repeated generic words की वजह से repetition penalty लगी।',
-      negativePenaltyDeduction: 'Negative या fake-related indicators की वजह से score penalty लगी।',
-      balancedDeduction: 'Review useful है, लेकिन perfect 100% के लिए enough unique और specific evidence नहीं है।'
+      specificityLabel: 'समीक्षा विशिष्टता (Specificity)',
+      specificityExp: `${values.signals || 0} ठोस विषय/व्याख्यान संकेत मिले। विशिष्ट विवरण गुणवत्ता बढ़ाते हैं।`,
+      usefulnessLabel: 'क्रियात्मक उपयोगिता (Usefulness)',
+      usefulnessExp: 'रचनात्मक सुझावों और व्यावहारिक फीडबैक मूल्य का मूल्यांकन करता है।',
+      clarityLabel: 'स्पष्टता और संरचना (Clarity)',
+      clarityExp: `शब्दावली विविधता ${values.ratio || 0}% है, जो स्पष्ट अभिव्यक्ति दर्शाती है।`,
+      authenticityLabel: 'प्रामाणिकता और निरंतरता',
+      authenticitySufficientExp: 'प्राकृतिक छात्र भाषा और प्रामाणिकता की पुष्टि के लिए पर्याप्त संदर्भ उपलब्ध है।',
+      authenticityInsufficientExp: 'प्रामाणिकता या बनावट का निश्चित निष्कर्ष निकालने के लिए प्रमाण अपर्याप्त हैं (Inconclusive)।',
+      repeatedSentence: `"${values.term}" ${values.count} बार आया। सामान्य शब्दों की पुनरावृत्ति गुणवत्ता घटाती है, पर अकेले नकली साबित नहीं करती।`,
+      noRepeated: 'कोई मजबूत पुनरावृत्त शब्द नहीं मिला।',
+      insufficientEvidenceDeduction: 'प्रमाण अपर्याप्त हैं: संक्षिप्त कथनों से प्रामाणिकता का निश्चित निर्णय नहीं लिया जा सकता।',
+      detailDeduction: 'कम विशिष्टता: विषयों, व्याख्यानों या उदाहरणों का ठोस संदर्भ नहीं है।',
+      usefulnessDeduction: 'सीमित उपयोगिता: व्यावहारिक सुझावों या संतुलित टिप्पणियों की कमी है।',
+      repetitionQualityDeduction: 'अत्यधिक दोहराव समीक्षा की गुणवत्ता और पठनीयता घटाता है (नकली होने का प्रमाण नहीं)।',
+      shortDeduction: 'संक्षिप्त प्रतिक्रिया: उच्च गुणवत्ता रेटिंग के लिए गहराई सीमित है।',
+      balancedDeduction: 'संतुलित गुणवत्ता: फीडबैक उपयोगी है, अतिरिक्त ठोस विवरण जोड़े जा सकते हैं।'
     },
     mr: {
-      segmentation: 'Text Segmentation',
-      segmentationNote: `${values.sentences} sentence segment(s) मिळाले, त्यामुळे वेगवेगळे feedback points separate झाले.`,
-      specificity: 'Specificity Signals',
-      specificityNote: 'Teaching, lecture, subject, examples किंवा improvement सारखे concrete details score वाढवतात.',
-      authenticity: 'Language Authenticity',
-      authenticityNote: 'Natural academic words आणि vocabulary variety genuine quality estimate करण्यास मदत करतात.',
-      repetition: 'Repetition Control',
-      repetitionNote: 'Repeated generic words confidence कमी करतात कारण feedback shallow/copy सारखा वाटू शकतो.',
-      negative: 'Negative/Fake Indicators',
-      negativeNote: 'Fake, vague किंवा low-quality indicators final band कमी करतात.',
-      repeatedSentence: `${values.term} ${values.count} time(s) आले, ते ${values.sentiment} signal म्हणून count झाले.`,
-      noRepeated: 'Strong repeated evidence terms सापडले नाहीत.',
-      perfectScore: 'Score 100% आहे, म्हणून deduction evidence नाही.',
-      genericDeduction: `Generic wording मुळे confidence कमी झाला: ${values.terms}.`,
-      negativeDeduction: `Negative/low-quality wording मुळे score कमी झाला: ${values.terms}.`,
-      shortDeduction: 'Feedback लहान आहे, त्यामुळे perfect score साठी depth कमी आहे.',
-      segmentDeduction: 'Sentence segments कमी आहेत, त्यामुळे review अनेक वेगळे points cover करत नाही.',
-      detailDeduction: 'Topic, example, concept, lecture किंवा improvement सारखे specific academic details limited आहेत.',
-      repetitionDeduction: 'Repeated generic words मुळे repetition penalty लागली.',
-      negativePenaltyDeduction: 'Negative किंवा fake-related indicators मुळे score penalty लागली.',
-      balancedDeduction: 'Review useful आहे, पण perfect 100% साठी enough unique आणि specific evidence नाही.'
+      specificityLabel: 'अभिप्राय विशिष्टता (Specificity)',
+      specificityExp: `${values.signals || 0} ठोस विषय/व्याख्यान संकेत आढळले. विशिष्ट तपशील गुणवत्ता वाढवतात.`,
+      usefulnessLabel: 'उपयुक्तता (Usefulness)',
+      usefulnessExp: 'रचनात्मक सूचना आणि व्यावहारिक मूल्याचे मूल्यांकन करते.',
+      clarityLabel: 'स्पष्टता आणि रचना (Clarity)',
+      clarityExp: `शब्दसंग्रह विविधता ${values.ratio || 0}% आहे, जी स्पष्ट मांडणी दर्शवते.`,
+      authenticityLabel: 'सत्यता आणि सुसंगतता',
+      authenticitySufficientExp: 'विद्यार्थी भाषेतील सत्यतेची पुष्टी करण्यासाठी पुरेसा संदर्भ उपलब्ध आहे.',
+      authenticityInsufficientExp: 'सत्यतेचा किंवा बनावट असण्याचा निश्चित निष्कर्ष काढण्यासाठी पुरावा अपुरा आहे (Inconclusive).',
+      repeatedSentence: `"${values.term}" ${values.count} वेळा आले. वारंवार येणारे सामान्य शब्द दर्जा कमी करतात, पण ते बनावट असल्याचे सिद्ध करत नाहीत.`,
+      noRepeated: 'कोणतेही महत्त्वपूर्ण पुनरावृत्त शब्द आढळले नाहीत.',
+      insufficientEvidenceDeduction: 'पुरावा अपुरा आहे: संक्षिप्त विधानांवरून सत्यतेचा खात्रीशीर निर्णय घेता येत नाही.',
+      detailDeduction: 'कमी विशिष्टता: विषय, व्याख्यान किंवा उदाहरणांचा ठोस उल्लेख नाही.',
+      usefulnessDeduction: 'मर्यादित उपयुक्तता: कृतीयोग्य सूचना किंवा संतुलित मतांची कमतरता आहे.',
+      repetitionQualityDeduction: 'अति पुनरावृत्तीमुळे अभिप्रायाचा दर्जा कमी होतो (हा बनावट असल्याचा पुरावा नाही).',
+      shortDeduction: 'संक्षिप्त प्रतिसाद: उच्च दर्जाच्या मूल्यांकनासाठी पुरेशी खोली नाही.',
+      balancedDeduction: 'संतुलित दर्जा: अभिप्राय उपयुक्त आहे, अधिक ठोस उदाहरणे जोडता येतील.'
     }
   };
   return text[language]?.[key] || text.en[key] || key;

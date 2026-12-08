@@ -3,149 +3,390 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Feedback Review Analyzer</title>
+  <title>VeritasReview · Student Feedback Authenticity Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
-  <main class="shell">
-    <header class="topbar">
-      <div>
-        <div class="pill">Feedback Review Analyzer</div>
-        <h1>Student Feedback Authenticity Review</h1>
-        <p>Analyze long feedback, screenshots, and Google Form exports with preprocessing, segmentation, word evidence, score bands, and star ratings.</p>
-      </div>
-      <div class="header-tools">
-        <label for="languageSelect">Language</label>
-        <select id="languageSelect">
-          <option value="en">English</option>
-          <option value="hi">हिन्दी</option>
-          <option value="mr">मराठी</option>
-        </select>
-        <div class="health" id="healthStatus">Checking backend...</div>
-      </div>
-    </header>
-
-    <section class="workspace">
-      <aside class="panel controls">
-        <div class="tabs" role="tablist">
-          <button class="tab active" data-tab="manual" type="button">Text</button>
-          <button class="tab" data-tab="screenshot" type="button">Screenshot</button>
-          <button class="tab" data-tab="forms" type="button">Google Form</button>
+<body class="dashboard-body">
+  <div class="app-layout">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
         </div>
+        <div class="brand-text">
+          <span class="brand-title">VeritasReview</span>
+          <span class="brand-subtitle">AI Feedback Audit</span>
+        </div>
+      </div>
 
-        <section class="tab-panel active" id="manualPanel">
-          <label for="feedbackText">Feedback Review Text</label>
-          <textarea id="feedbackText" placeholder="Paste 100-200 lines of feedback here..."></textarea>
-          <div class="meta-row">
-            <span id="charCounter">0 characters</span>
-            <span id="wordCounter">0 words</span>
-          </div>
-        </section>
-
-        <section class="tab-panel" id="screenshotPanel">
-          <label for="screenshotInput">Screenshot or Snipping Area</label>
-          <input id="screenshotInput" type="file" accept="image/*" hidden />
-          <div class="drop-zone" id="dropZone" tabindex="0">
-            <strong>Upload, drop, or paste a screenshot</strong>
-            <span>After uploading, drag on the image to select the exact review area.</span>
-            <small id="screenshotName">No screenshot selected</small>
-          </div>
-          <div class="cropper" id="cropper" hidden>
-            <canvas id="imageCanvas"></canvas>
-            <div id="selectionBox" class="selection-box" hidden></div>
-          </div>
-          <div class="button-row">
-            <button class="secondary" id="extractFullBtn" type="button" disabled>OCR Full Image</button>
-            <button class="secondary" id="extractCropBtn" type="button" disabled>OCR Selected Area</button>
-          </div>
-          <div class="status" id="ocrStatus" hidden></div>
-        </section>
-
-        <section class="tab-panel" id="formsPanel">
-          <label for="formInput">Google Form CSV/TSV Export</label>
-          <input id="formInput" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" />
-          <label class="paste-label" for="formPaste">Or Paste Google Form / Sheets Data</label>
-          <textarea id="formPaste" class="form-paste" placeholder="Copy rows from Google Sheets, including the header row, then paste here..."></textarea>
-          <button class="secondary full-width" id="preprocessPasteBtn" type="button">Preprocess Pasted Data</button>
-          <div class="preprocess-summary" id="preprocessSummary">
-            Upload a form export or paste copied table data to remove personal fields and keep only feedback/review responses.
-          </div>
-          <div class="preprocess-table-wrap" id="preprocessWrap" hidden>
-            <table>
-              <thead>
-                <tr>
-                  <th>Row</th>
-                  <th>Extracted Review</th>
-                </tr>
-              </thead>
-              <tbody id="preprocessRows"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <button class="primary" id="analyzeBtn" type="button">
-          <span>Analyze Feedback</span>
-          <span class="spinner" aria-hidden="true"></span>
+      <nav class="sidebar-nav" role="navigation">
+        <button class="nav-item active" data-view="analyze" type="button">
+          <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8"/><path d="M8 13h6"/></svg>
+          <span data-i18n="navAnalyze">Analyze Feedback</span>
         </button>
-      </aside>
+        <button class="nav-item" data-view="dashboard" type="button">
+          <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+          <span data-i18n="navDashboard">Dashboard</span>
+        </button>
+        <button class="nav-item" data-view="reports" type="button">
+          <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+          <span data-i18n="navReports">CSV Reports</span>
+          <span class="nav-badge" id="reportsBadge" hidden>0</span>
+        </button>
+        <button class="nav-item" data-view="settings" type="button">
+          <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span data-i18n="navSettings">Settings</span>
+        </button>
+      </nav>
 
-      <section class="panel results" id="resultsPanel">
-        <div class="empty-state" id="emptyState">
-          <h2>Ready for analysis</h2>
-          <p>Add feedback text, OCR a selected screenshot area, or upload Google Form data. The result will show percentage, technical segmentation, star band, and repeated word evidence.</p>
+      <div class="sidebar-footer">
+        <div class="engine-indicator">
+          <span class="status-dot active"></span>
+          <div class="engine-meta">
+            <span class="engine-label" data-i18n="engineStatusLabel">AI Service</span>
+            <strong id="sidebarEngineStatus">Groq Active</strong>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Column -->
+    <div class="main-column">
+      <!-- Modern Topbar -->
+      <header class="app-topbar">
+        <div class="topbar-left">
+          <button class="menu-toggle" id="menuToggle" type="button" aria-label="Toggle navigation">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" x2="21" y1="6" y2="6"/><line x1="3" x2="21" y1="12" y2="12"/><line x1="3" x2="21" y1="18" y2="18"/></svg>
+          </button>
+          <div>
+            <h1 class="page-title" id="pageTitle" data-i18n="pageTitleAnalyze">Analyze Student Feedback</h1>
+            <p class="page-sub" id="pageSubtitle" data-i18n="pageSubAnalyze">Multi-channel authenticity audit across text, OCR screenshots, and Google Form exports.</p>
+          </div>
         </div>
 
-        <div class="results-content" id="resultsContent" hidden>
-          <div class="score-grid">
-            <div class="score-card">
-              <div class="score-head">
-                <div>
-                  <p>Final Classification</p>
-                  <h2 id="bandLabel">Genuine Review</h2>
+        <div class="topbar-right">
+          <div class="language-picker">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" x2="22" y1="12" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <select id="languageSelect" aria-label="Select Interface Language">
+              <option value="en">English (US)</option>
+              <option value="hi">हिन्दी (Hindi)</option>
+              <option value="mr">मराठी (Marathi)</option>
+            </select>
+          </div>
+          <div class="health-badge" id="healthStatus">Checking backend...</div>
+        </div>
+      </header>
+
+      <!-- View Containers -->
+      <main class="content-scroll">
+        <!-- 1. Analyze Feedback View (Active by default) -->
+        <div class="view-panel active" id="viewAnalyze">
+          <section class="workspace-grid">
+            <!-- Left Input Column -->
+            <div class="card input-card">
+              <div class="card-header">
+                <div class="source-tabs" role="tablist">
+                  <button class="source-tab active" data-tab="manual" type="button">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>
+                    <span data-i18n="tabText">Text</span>
+                  </button>
+                  <button class="source-tab" data-tab="screenshot" type="button">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                    <span data-i18n="tabScreenshot">Screenshot</span>
+                  </button>
+                  <button class="source-tab" data-tab="forms" type="button">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                    <span data-i18n="tabGoogleForm">Google Form</span>
+                  </button>
                 </div>
-                <div class="stars" id="starRating">★★★★★</div>
               </div>
-              <div class="score-ring" id="scoreRing" style="--score: 0">
-                <strong id="scoreValue">0%</strong>
+
+              <!-- Input Tab 1: Text -->
+              <section class="tab-panel active" id="manualPanel">
+                <label for="feedbackText" class="field-label" data-i18n="feedbackTextLabel">Feedback Review Text</label>
+                <div class="editor-wrap">
+                  <textarea id="feedbackText" data-i18n-placeholder="feedbackTextPlaceholder" placeholder="Paste feedback text here for evaluation..."></textarea>
+                  <div class="editor-statusbar">
+                    <span id="charCounter">0 characters</span>
+                    <span class="bar-divider">•</span>
+                    <span id="wordCounter">0 words</span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Input Tab 2: Screenshot OCR -->
+              <section class="tab-panel" id="screenshotPanel">
+                <label for="screenshotInput" class="field-label" data-i18n="screenshotLabel">Screenshot or Snipping Area</label>
+                <input id="screenshotInput" type="file" accept="image/*" hidden />
+                <div class="drop-zone" id="dropZone" tabindex="0">
+                  <div class="upload-icon-circle">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                  </div>
+                  <strong data-i18n="dropZoneTitle">Upload, drop, or paste a screenshot</strong>
+                  <span data-i18n="dropZoneSubtitle">After uploading, drag on the image to select the exact review area.</span>
+                  <small id="screenshotName" class="file-name-tag" data-i18n="noScreenshotSelected">No screenshot selected</small>
+                </div>
+                <div class="cropper" id="cropper" hidden>
+                  <canvas id="imageCanvas"></canvas>
+                  <div id="selectionBox" class="selection-box" hidden></div>
+                </div>
+                <div class="button-row">
+                  <button class="btn btn-secondary" id="extractFullBtn" type="button" disabled data-i18n="ocrFullBtn">OCR Full Image</button>
+                  <button class="btn btn-secondary" id="extractCropBtn" type="button" disabled data-i18n="ocrCropBtn">OCR Selected Area</button>
+                </div>
+                <div class="status" id="ocrStatus" hidden></div>
+              </section>
+
+              <!-- Input Tab 3: Google Form CSV -->
+              <section class="tab-panel" id="formsPanel">
+                <label for="formInput" class="field-label" data-i18n="formFileLabel">Google Form CSV/TSV Export</label>
+                <input id="formInput" class="file-input-field" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" />
+                <label class="field-label paste-label" for="formPaste" data-i18n="formPasteLabel">Or Paste Google Form / Sheets Data</label>
+                <textarea id="formPaste" class="form-paste" data-i18n-placeholder="formPastePlaceholder" placeholder="Copy rows from Google Sheets, including the header row, then paste here..."></textarea>
+                <button class="btn btn-secondary btn-block" id="preprocessPasteBtn" type="button" data-i18n="preprocessPasteBtn">Preprocess Pasted Data</button>
+                <div class="preprocess-summary" id="preprocessSummary" data-i18n="preprocessInitial">
+                  Upload a form export or paste copied table data to remove personal fields and keep only feedback/review responses.
+                </div>
+                <div class="preprocess-table-wrap" id="preprocessWrap" hidden>
+                  <table class="saas-table">
+                    <thead>
+                      <tr>
+                        <th data-i18n="tableHeaderRow">Row</th>
+                        <th data-i18n="tableHeaderReview">Extracted Review</th>
+                      </tr>
+                    </thead>
+                    <tbody id="preprocessRows"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <!-- Action Bar -->
+              <div class="card-footer">
+                <button class="btn btn-primary btn-block" id="analyzeBtn" type="button">
+                  <span id="analyzeBtnText" data-i18n="analyzeBtnText">Analyze Feedback</span>
+                  <span class="spinner" aria-hidden="true"></span>
+                </button>
               </div>
             </div>
 
-            <div class="summary-card">
-              <h3>Technical Explanation</h3>
-              <div class="engine-pill" id="engineInfo">Analysis Engine: Waiting</div>
-              <p id="technicalSummary"></p>
+            <!-- Right Results Column -->
+            <div class="card results-card" id="resultsPanel">
+              <div class="empty-state" id="emptyState">
+                <div class="empty-icon-wrap">
+                  <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                </div>
+                <h3 data-i18n="emptyStateHeading">Ready for analysis</h3>
+                <p data-i18n="emptyStateDesc">Add feedback text, OCR a selected screenshot area, or upload Google Form data. The result will show percentage, technical segmentation, star band, and repeated word evidence.</p>
+              </div>
+
+              <div class="results-content" id="resultsContent" hidden>
+                <!-- Score & High-Level Classification Card -->
+                <div class="score-banner">
+                  <div class="score-hero">
+                    <div class="score-ring-wrap">
+                      <div class="score-ring" id="scoreRing" style="--score: 0">
+                        <strong id="scoreValue">0%</strong>
+                      </div>
+                    </div>
+                    <div class="score-details">
+                      <span class="meta-tag" data-i18n="finalClassificationHeading">Classification</span>
+                      <h2 class="classification-title" id="bandLabel">Inconclusive</h2>
+                      <div class="stars" id="starRating">★★★☆☆</div>
+                    </div>
+                  </div>
+
+                  <div class="explanation-box">
+                    <div class="box-header">
+                      <h4 data-i18n="technicalExplanationHeading">Technical Explanation</h4>
+                      <span class="engine-badge" id="engineInfo">Analysis Engine: Waiting</span>
+                    </div>
+                    <p id="technicalSummary" class="explanation-text"></p>
+                  </div>
+                </div>
+
+                <!-- Segmentation Breakdown -->
+                <div class="analysis-section">
+                  <h4 class="section-title" data-i18n="segmentedAnalysisHeading">Segmented Analysis</h4>
+                  <ul class="segment-grid" id="segmentList"></ul>
+                </div>
+
+                <!-- Keywords and Deductions -->
+                <div class="analysis-grid-2">
+                  <div class="sub-card">
+                    <h4 class="section-title" data-i18n="wordEvidenceHeading">Word Evidence and Counts</h4>
+                    <div class="keyword-cloud" id="keywordGrid"></div>
+                  </div>
+                  <div class="sub-card deduction-subcard">
+                    <h4 class="section-title" data-i18n="deductionHeading">Why This Review Is Not 100%</h4>
+                    <ul class="bullet-list" id="deductionList"></ul>
+                  </div>
+                </div>
+
+                <!-- Evidence & Recommendations -->
+                <div class="analysis-grid-2">
+                  <div class="sub-card">
+                    <h4 class="section-title" data-i18n="repeatedEvidenceHeading">Repeated Evidence</h4>
+                    <ul class="bullet-list" id="evidenceList"></ul>
+                  </div>
+                  <div class="sub-card">
+                    <h4 class="section-title" data-i18n="recommendationsHeading">Recommendations</h4>
+                    <ul class="bullet-list checkmark-list" id="recommendationList"></ul>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 2. Dashboard Statistics View -->
+        <div class="view-panel" id="viewDashboard" hidden>
+          <div class="dashboard-stats-grid">
+            <div class="stat-card">
+              <span class="stat-label" data-i18n="statTotalAnalyzed">Submissions Analyzed</span>
+              <h3 class="stat-number" id="dashTotalAnalyzed">0</h3>
+              <span class="stat-helper" data-i18n="statRealDataOnly">Based on real session data</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label" data-i18n="statAverageQuality">Average Quality Score</span>
+              <h3 class="stat-number" id="dashAvgScore">--</h3>
+              <span class="stat-helper" id="dashAvgScoreHelper">No reviews analyzed yet</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label" data-i18n="statAuthenticRatio">Authentic / Verified</span>
+              <h3 class="stat-number" id="dashAuthenticCount">0</h3>
+              <span class="stat-helper" id="dashAuthenticHelper">High-evidence ratings</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label" data-i18n="statInconclusiveCount">Inconclusive Rate</span>
+              <h3 class="stat-number" id="dashInconclusiveCount">0</h3>
+              <span class="stat-helper" id="dashInconclusiveHelper">Limited context / brief text</span>
             </div>
           </div>
 
-          <div class="section-card">
-            <h3>Segmented Analysis</h3>
-            <ul class="segment-list" id="segmentList"></ul>
-          </div>
-
-          <div class="section-card">
-            <h3>Word Evidence and Counts</h3>
-            <div class="keyword-grid" id="keywordGrid"></div>
-          </div>
-
-          <div class="section-card deduction-card">
-            <h3>Why This Review Is Not 100%</h3>
-            <ul id="deductionList"></ul>
-          </div>
-
-          <div class="two-col">
-            <div class="section-card">
-              <h3>Repeated Evidence</h3>
-              <ul id="evidenceList"></ul>
+          <div class="card mt-24">
+            <div class="card-header-simple">
+              <h3 class="card-title" data-i18n="dashRecentHeading">Session Analysis History</h3>
+              <span class="badge-neutral" id="dashHistoryCount">0 entries</span>
             </div>
-            <div class="section-card">
-              <h3>Recommendations</h3>
-              <ul id="recommendationList"></ul>
+            <div class="history-table-wrap">
+              <table class="saas-table" id="dashboardHistoryTable">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th data-i18n="tableHeaderTime">Timestamp</th>
+                    <th data-i18n="tableHeaderSource">Channel</th>
+                    <th data-i18n="tableHeaderReview">Snippet</th>
+                    <th data-i18n="tableHeaderScore">Score</th>
+                    <th data-i18n="tableHeaderClassification">Classification</th>
+                  </tr>
+                </thead>
+                <tbody id="dashboardHistoryRows">
+                  <tr>
+                    <td colspan="6" class="text-center-muted" data-i18n="noHistoryYet">No reviews analyzed in this session yet. Run an analysis from the Analyze tab.</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
-      </section>
-    </section>
-  </main>
+
+        <!-- 3. CSV Reports View -->
+        <div class="view-panel" id="viewReports" hidden>
+          <div class="card">
+            <div class="card-header-split">
+              <div>
+                <h3 class="card-title" data-i18n="reportsTitle">CSV Feedback Records & Breakdown</h3>
+                <p class="card-desc" data-i18n="reportsSubtitle">Inspect individual student responses, search entries, and view dataset distributions.</p>
+              </div>
+              <div class="reports-search-wrap">
+                <input type="search" class="search-input" id="reportSearch" data-i18n-placeholder="searchPlaceholder" placeholder="Search feedback text..." />
+              </div>
+            </div>
+
+            <div class="reports-summary-bar" id="reportsSummaryBar" hidden>
+              <div class="summary-pill">
+                <span data-i18n="totalStudentsLabel">Total Students:</span>
+                <strong id="reportsTotalStudents">0</strong>
+              </div>
+              <div class="summary-pill">
+                <span data-i18n="avgDatasetScoreLabel">Dataset Average:</span>
+                <strong id="reportsAvgDatasetScore">0%</strong>
+              </div>
+              <div class="summary-pill">
+                <span data-i18n="validEntriesLabel">Usable Reviews:</span>
+                <strong id="reportsUsableReviews">0</strong>
+              </div>
+            </div>
+
+            <div class="reports-table-wrap">
+              <table class="saas-table" id="reportsMainTable">
+                <thead>
+                  <tr>
+                    <th>Row</th>
+                    <th data-i18n="tableHeaderReview">Extracted Student Feedback</th>
+                    <th style="width: 120px;">Quality</th>
+                    <th style="width: 170px;">Classification</th>
+                    <th style="width: 90px;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="reportsTableBody">
+                  <tr>
+                    <td colspan="5" class="text-center-muted" data-i18n="noCsvUploadedYet">No Google Form CSV export uploaded yet. Use the Google Form tab in Analyze Feedback to upload rows.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. Settings View -->
+        <div class="view-panel" id="viewSettings" hidden>
+          <div class="card settings-card">
+            <h3 class="card-title" data-i18n="settingsTitle">Platform & Model Configuration</h3>
+            <p class="card-desc" data-i18n="settingsSubtitle">Environment parameters, AI provider connection, and review scoring heuristics.</p>
+
+            <div class="settings-list">
+              <div class="setting-item">
+                <div>
+                  <strong>AI Provider & Engine</strong>
+                  <p class="setting-hint">Uses Groq LLM API with high-throughput inference, falling back to rule-based heuristics when unconfigured.</p>
+                </div>
+                <span class="badge-indigo" id="settingsProviderTag">Groq / Local Fallback</span>
+              </div>
+              <div class="setting-item">
+                <div>
+                  <strong>Model Selection</strong>
+                  <p class="setting-hint">Configured via GROQ_MODEL in your backend .env file.</p>
+                </div>
+                <code class="code-pill" id="settingsModelTag">openai/gpt-oss-20b</code>
+              </div>
+              <div class="setting-item">
+                <div>
+                  <strong>Multilingual Evaluation Mode</strong>
+                  <p class="setting-hint">Native Devanagari script processing for Hindi (hin) and Marathi (mar) alongside English (eng).</p>
+                </div>
+                <span class="badge-neutral">EN · HI · MR Supported</span>
+              </div>
+              <div class="setting-item">
+                <div>
+                  <strong>Scoring Standards</strong>
+                  <p class="setting-hint">Four distinct 25-point dimensions (Specificity, Usefulness, Clarity, Authenticity) with Inconclusive classification for low-evidence submissions.</p>
+                </div>
+                <span class="badge-neutral">4x25 Balanced Scale</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
 
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <script src="script.js"></script>
